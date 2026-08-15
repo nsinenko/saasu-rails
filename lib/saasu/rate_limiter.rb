@@ -51,5 +51,52 @@ module Saasu
         @cache.increment(key, 1, expires_in: ttl)
       end
     end
+
+    def call(env)
+      self.class.throttle!
+      @app.call(env)
+    end
+
+    class << self
+      def throttle!
+        plan = Saasu::Config.rate_limit_plan
+        return unless plan
+
+        limit = DAILY_LIMITS.fetch(plan.to_sym) do
+          raise ArgumentError,
+                "Unknown rate_limit_plan #{plan.inspect}. Known plans: #{DAILY_LIMITS.keys.join(', ')}"
+        end
+
+        check_daily_budget!(plan, limit)
+        pace!
+      end
+
+      private
+
+      def store
+        Saasu::Config.rate_limit_store || (@default_store ||= MemoryStore.new)
+      end
+
+      def check_daily_budget!(plan, limit)
+        day = Time.now.utc.to_date # ponytail: assumes the daily window is a UTC calendar day; Saasu only says "daily"
+        count = store.increment("saasu-rl:day:#{day.iso8601}", 172_800)
+        return if count <= limit
+
+        raise RateLimitError.new(
+          "Daily Saasu API request budget spent (#{limit} requests on the #{plan} plan). " \
+          "The counter resets at midnight UTC; exceeding the limit server-side blocks the account for 24 hours.")
+      end
+
+      # "Maximum 1 request p/sec": claim the counter for the current clock
+      # second; if the slot is already taken (by this or any other process
+      # sharing the store), sleep to the next second and try again.
+      def pace!
+        loop do
+          now = Time.now.to_f
+          break if store.increment("saasu-rl:sec:#{now.to_i}", 60) <= 1
+          sleep(now.floor + 1 - now)
+        end
+      end
+    end
   end
 end

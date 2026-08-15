@@ -15,6 +15,10 @@ module Saasu
 
   class NotFoundError < Error; end
 
+  # Raised client-side BEFORE a request that would exceed the plan's daily
+  # budget — exceeding it server-side gets the account blocked for 24 hours.
+  class RateLimitError < Error; end
+
   # Raised when a token grant is rejected pending two-factor verification
   # (the API has SMSed a code; retry with Config.two_factor_code set)
   class TwoFactorRequiredError < Error; end
