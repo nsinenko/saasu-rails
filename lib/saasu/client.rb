@@ -59,6 +59,8 @@ module Saasu
         con = Faraday.new(url: api_url) do |c|
           c.request :json
 
+          c.use Saasu::RateLimiter
+
           c.response :json, :content_type => /\bjson$/
 
           c.use :instrumentation

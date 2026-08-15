@@ -47,6 +47,15 @@ describe Saasu::Client do
       expect(Saasu::Error.ancestors).to include(RuntimeError)
     end
 
+    it 'routes every request through the rate limiter middleware' do
+      stub_request(:get, 'https://api.saasu.com/clienttest/1?FileId=777').
+        to_return(status: 200, body: {}.to_json, headers: {'Content-Type'=>'application/json'})
+
+      expect(Saasu::RateLimiter).to receive(:throttle!).at_least(:once)
+
+      Saasu::Client.request(:get, 'clienttest/1')
+    end
+
     it 'skips authentication, FileId and the Authorization header when authenticate: false' do
       stub_request(:post, 'https://api.saasu.com/anonymous-endpoint').
         to_return(status: 200, body: { StatusMessage: 'Ok' }.to_json, headers: {'Content-Type'=>'application/json'})

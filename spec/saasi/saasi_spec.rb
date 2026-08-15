@@ -5,6 +5,7 @@ describe Saasi do
     expect(Saasi::Error).to be Saasu::Error
     expect(Saasi::NotFoundError).to be Saasu::NotFoundError
     expect(Saasi::TwoFactorRequiredError).to be Saasu::TwoFactorRequiredError
+    expect(Saasi::RateLimitError).to be Saasu::RateLimitError
   end
 
   it 'delegates configuration to Saasu::Config' do
