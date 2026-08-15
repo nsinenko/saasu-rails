@@ -1,106 +1,160 @@
-## Ruby Software Development Kit for Saasu API
-This repository is a version of the Saasu software development kit in the Ruby language, for working with the Saasu API.
-For help on the API itself, you can look at the [help documentation](https://api.saasu.com/).
+# Saasu API — Ruby SDK
+
+A Ruby client for the [Saasu](https://www.saasu.com/) accounting API, shipping
+two namespaces in one gem:
+
+- **`Saasu`** — the original hash-based client. Stable, fully supported, and
+  guaranteed backwards compatible: existing apps keep working unchanged.
+- **`Saasi`** — the typed successor (and the gem's future name): snake_case
+  typed attributes, coercion, client-side validation, typed nested objects.
+  Recommended for new code.
+
+Both share one HTTP client, one configuration, and one authentication flow —
+`Saasi` delegates every request to the `Saasu` classes underneath, so you can
+migrate class by class with zero risk of the two layers disagreeing.
 
 [![Gem Version](https://badge.fury.io/rb/saasu2.svg)](http://badge.fury.io/rb/saasu2)
 [![Build Status](https://travis-ci.org/nsinenko/saasu-rails.svg?branch=master)](https://travis-ci.org/nsinenko/saasu-rails)
 
 ## Installation
 
-Add this line to your application's Gemfile:
-
 ```ruby
+# Gemfile
 gem 'saasu2'
 ```
 
-And then execute:
+Then configure once (e.g. `config/initializers/saasu.rb`):
 
-    $ bundle
-
-Create an initializer file with your Saasu configuration eg config/initilizers/saasu.rb
 ```ruby
 require 'saasu'
 
 Saasu::Config.configure do |c|
   c.username = 'username@email.com'
   c.password = 'password'
-  c.file_id = 1234 # Your Saasu FileId can be found at https://secure.saasu.com/a/net/webservicessettings.aspx
+  c.file_id  = 1234  # https://secure.saasu.com/a/net/webservicessettings.aspx
 end
 ```
 
-You're now ready to connect your app to Saasu.
+Authentication is automatic — the client obtains, caches, and refreshes its
+OAuth token transparently on first use. All configuration options (OAuth
+scope, 2FA, API URL override) are covered in
+[Getting started](docs/getting-started.md).
 
-## Usage
-
-You can access the following objects:
-- Saasu::Account
-- Saasu::Company
-- Saasu::Contact
-- Saasu::Invoice
-- Saasu::InvoiceAttachment
-- Saasu::Item
-- Saasu::Payment
-- Saasu::TaxCode
-- Saasu::Search
-- Saasu::User
-- Saasu::FileIdentity
-- Saasu::ContactAggregate
-
-Usage examples:
+## Quick start — `Saasi` (typed, recommended)
 
 ```ruby
-# get all contacts
-contacts = Saasu::Contact.all
+invoice = Saasi::Invoice.find(1234)
+invoice.transaction_date          # => #<Date 2026-08-06> — a real Date
+invoice.total_amount              # => BigDecimal("110.0")
+invoice.line_items.first          # => #<Saasi::Invoice::LineItem> — typed nested models
+invoice.extra['BrandNewApiField'] # fields the gem doesn't know yet are still readable
 
-# find a contact by id
-contact = Saasu::Contact.find(123)
+invoice = Saasi::Invoice.new(
+  invoice_type:     'Tax Invoice',
+  transaction_type: 'S',
+  layout:           'S',
+  transaction_date: Date.today,
+  line_items:       [{ description: 'Consulting', account_id: 123, total_amount: 100.0 }]
+)
+invoice.valid?      # => true — checked locally, before any HTTP
+invoice.save        # raises Saasi::ValidationError (with .errors) when invalid
 
-# save a contact
-contact.given_name = 'New Name'
-contact.save
+Saasi::Invoice.new(transaction_typo: 'S')
+# => ActiveModel::UnknownAttributeError — typos fail at the call site,
+#    not silently on the server
 
-# delete a contact
-contact.delete
-
-# create a contact
-new_contact = Saasu::Contact.create({ GivenName => 'User' })
-
-# filter records. for a list of available filters for each object see https://api.saasu.com
-contact = Saasu::Contact.where(GivenName: 'John')
-
-# get attributes
-contact.id
-contact['Id']
-
-# set attributes
-contact.given_name = 'Nick'
-contact['GivenName'] = 'John'
-
-# get all attributes
-contact.attributes
-
-# Search. Available scopes: All, Transactions, Contacts, InventoryItems. 
-query = Saasu::Search.new('Book', 'InventoryItems')
-query.perform
-
-query.contacts
-query.items
-query.invoices
-
-# You can filter search results by transaction type - Sale, Purchase, Journal, Payroll
-query = Saasu::Search.new('Book', scope: 'InventoryItems', transaction_type: 'Sale')
-
-# or you can use the default scope - 'All'
-query = Saasu::Search.new('Book', transaction_type: 'Purchase')
-
-# reset user password
-Saasu::User.reset_password('user@saasu.com')
-
-# list the set of files a user has access to
-Saasu::FileIdentity.all
+contacts = Saasi::Contact.where(IsCustomer: true, Page: 1, PageSize: 25)
+contacts.metadata   # paging/total fields from the response envelope
 ```
 
-Note - Saasu uses .NET naming convention for fields and filters eg. GivenName, LastModifiedDate
+## Quick start — `Saasu` (hash-based, legacy)
+
+```ruby
+contact = Saasu::Contact.find(123)
+contact['GivenName']              # raw API hash, PascalCase keys
+contact.given_name = 'Nick'       # generated snake_case accessors
+contact.save
+
+Saasu::Contact.where(GivenName: 'John')      # validated filter names
+Saasu::Contact.create('GivenName' => 'User')
+
+# every attribute passes through as-is — anything the API accepts works
+invoice = Saasu::Invoice.new('TransactionType' => 'S', 'Layout' => 'S',
+                             'TransactionDate' => '2026-08-06',
+                             'LineItems' => [{ 'Description' => 'Consulting',
+                                               'AccountId' => 123, 'TotalAmount' => 100.0 }])
+invoice.add_quick_payment(date_paid: Date.today, banked_to_account_id: 456, amount: 100.0)
+invoice.email_on_save(subject: 'Your invoice', body: 'Thanks!')
+invoice.save
+```
+
+## Which namespace should I use?
+
+| | Use `Saasi` | Use `Saasu` |
+|---|---|---|
+| New code | ✅ | |
+| Existing code | migrate class by class when convenient ([guide](docs/migration.md)) | ✅ keeps working unchanged, indefinitely |
+| Need typed values, validation, typo safety | ✅ | |
+| Need to send an explicit JSON `null`, or bug-for-bug wire parity | | ✅ (or `Saasi`'s `#extra` escape hatch) |
+
+## What's covered
+
+Every Saasu API resource, in both namespaces: accounts (+ bank balances),
+activities, brands, companies, contacts (+ PDF), contact aggregates, deleted
+entities (sync feed), file identities, invoices (+ email, PDF, quick payment,
+attachments, sales stats), inventory items (+ combo builds), item
+adjustments/transfers, journals, payments, tax codes, search, users (+ 2FA,
+anonymous password reset), payroll (employees, entitlements, entries, leave,
+timesheets, payslip PDFs), lookup data, and P&L reports. The full
+per-resource operation and filter tables are in the
+[resource reference](docs/resources.md).
+
+## Error handling
+
+```ruby
+begin
+  Saasi::Invoice.find(999_999)
+rescue Saasi::NotFoundError          # 404
+rescue Saasi::Error => e             # any other non-2xx
+  e.status                           # => 400
+  e.body                             # => parsed API error body
+end
+```
+
+`Saasi::Error`/`Saasu::Error` are the same classes and subclass
+`RuntimeError`, so legacy rescue code keeps working. `Saasi` additionally
+raises `Saasi::ValidationError` client-side, before any HTTP, when a model
+fails validation.
+
+## Rate limits
+
+Optional client-side rate limiting matched to Saasu's published per-plan API
+limits: set `config.rate_limit_plan` and the client paces requests to 1/sec
+and raises `Saasu::RateLimitError` before blowing your daily budget. The
+counter store is pluggable (in-process by default; Rails cache, Redis, or
+your database for multi-process apps) — see
+[Getting started](docs/getting-started.md#rate-limits).
+
+## Documentation
+
+| Guide | What's in it |
+|---|---|
+| [Getting started](docs/getting-started.md) | Install, configuration, authentication, first requests |
+| [The Saasi namespace](docs/saasi.md) | Typed models: coercion, validation, nested objects, `#extra`, serialization rules |
+| [The Saasu namespace](docs/saasu-legacy.md) | The hash API, special operations, wire vocabularies, **backwards-compatibility guarantees** |
+| [Migration guide](docs/migration.md) | `Saasu::` → `Saasi::` translation table, behaviour differences, staged strategy |
+| [Resource reference](docs/resources.md) | Every resource: operations, filters, special methods |
+| [Model relationships](docs/models.md) | Entity-relationship diagram |
+
+Field and filter names follow the API's .NET naming convention
+(`GivenName`, `LastModifiedFromDate`); `Saasi` exposes them as snake_case
+attributes. Dates in filters are `YYYY-MM-DD` strings, and date ranges
+generally need both the `From` and `To` ends supplied together.
+
+## Requirements
+
+- Ruby 3.x
+- ActiveModel >= 6.1 (installed as a gem dependency)
 
 ## Contributing
 

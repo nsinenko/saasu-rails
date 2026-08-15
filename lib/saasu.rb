@@ -1,4 +1,6 @@
 require "saasu/version"
+require "saasu/constants"
+require "saasu/rate_limiter"
 require "saasu/client"
 require "saasu/base"
 require "saasu/contact"
@@ -15,6 +17,16 @@ require "saasu/search"
 require "saasu/user"
 require "saasu/file_identity"
 require "saasu/contact_aggregate"
+require "saasu/activity"
+require "saasu/journal"
+require "saasu/item_adjustment"
+require "saasu/item_transfer"
+require "saasu/brand"
+require "saasu/deleted_entity"
+require "saasu/payroll"
+require "saasu/lookup_data"
+require "saasu/reports"
+require "saasi"
 
 module Saasu
 end

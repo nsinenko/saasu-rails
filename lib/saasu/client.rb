@@ -2,21 +2,51 @@ require 'faraday'
 require 'faraday_middleware'
 
 module Saasu
+  # RuntimeError parent keeps pre-existing `rescue RuntimeError` callers working
+  class Error < RuntimeError
+    attr_reader :status, :body
+
+    def initialize(message, status: nil, body: nil)
+      super(message)
+      @status = status
+      @body = body
+    end
+  end
+
+  class NotFoundError < Error; end
+
+  # Raised client-side BEFORE a request that would exceed the plan's daily
+  # budget — exceeding it server-side gets the account blocked for 24 hours.
+  class RateLimitError < Error; end
+
+  # Raised when a token grant is rejected pending two-factor verification
+  # (the API has SMSed a code; retry with Config.two_factor_code set)
+  class TwoFactorRequiredError < Error; end
+
   class Client
     class_attribute :connection
 
     class << self
-      def request(method, url, params = {})
-        Saasu::Auth.authenticate
-        request_url = url + "?FileId=#{Saasu::Config.file_id}"
-        response = connection.send(method, request_url, params)
+      def request(method, url, params = {}, authenticate: true)
+        request_url = if authenticate
+          Saasu::Auth.authenticate
+          url + "?FileId=#{Saasu::Config.file_id}"
+        else
+          url
+        end
 
-        if response.status == 200
+        response = connection.send(method, request_url, params) do |req|
+          # the shared connection carries the Bearer header from earlier authenticated calls
+          req.headers.delete('Authorization') unless authenticate
+        end
+
+        if (200..299).cover?(response.status)
           response.body
         elsif response.status == 404
-          raise "Resource not found."
+          raise NotFoundError.new("Resource not found.", status: response.status, body: response.body)
         else
-          raise "Server did not return a valid response. Response status: #{response.status}. Response body: #{response.body}"
+          raise Error.new("Server did not return a valid response. URL: #{request_url}. Response status: #{response.status}. Response body: #{response.body}",
+                          status: response.status, body: response.body)
         end
       end
 
@@ -28,6 +58,8 @@ module Saasu
       def initialize_connection
         con = Faraday.new(url: api_url) do |c|
           c.request :json
+
+          c.use Saasu::RateLimiter
 
           c.response :json, :content_type => /\bjson$/
 
