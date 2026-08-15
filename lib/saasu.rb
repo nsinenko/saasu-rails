@@ -1,5 +1,6 @@
 require "saasu/version"
 require "saasu/constants"
+require "saasu/rate_limiter"
 require "saasu/client"
 require "saasu/base"
 require "saasu/contact"
