@@ -56,6 +56,8 @@ All options:
 | `api_url` | `https://api.saasu.com/` | Override for testing/sandboxes |
 | `scope` | `'full'` | OAuth scope string; supports context scopes, e.g. `'view fileid:1234'`. Note: Saasu currently ignores incoming scopes ("may [support them] in the future"); the granted token's scope lists the file ids your login can access |
 | `two_factor_code` | `nil` | When set, authentication uses the `token-2fa` endpoint with this verification code |
+| `rate_limit_plan` | `nil` | Your Saasu subscription plan (`:small`, `:growing`, `:medium`, `:large`, `:x_large`); enables client-side [rate limiting](#rate-limits). Unset = disabled |
+| `rate_limit_store` | `nil` | Counter store for rate limiting; default is in-process. Set for [multi-process enforcement](#sharing-the-limits-across-processes-and-servers) |
 
 Configuration is process-global: one set of credentials and one `file_id` per
 process. To discover which files your login can access, call
@@ -122,6 +124,85 @@ Both error classes subclass `RuntimeError`, so pre-existing
 `Saasi` adds one client-side error: `Saasi::ValidationError`, raised by
 `save`/`create` *before any HTTP* when the model is invalid. It carries
 `#model` and `#errors` (a standard `ActiveModel::Errors`).
+
+## Rate limits
+
+Saasu enforces [API limits](https://www.saasu.com/help/api-limits/): at most
+1 request per second, plus a daily request budget set by your subscription
+plan. Exceeding the daily budget gets your account blocked for 24 hours.
+
+The client can enforce both limits for you. Set your plan and it will pace
+requests to 1/sec (sleeping between calls when needed) and raise
+`Saasu::RateLimitError` (also `Saasi::RateLimitError`) *before* sending a
+request that would blow the daily budget:
+
+```ruby
+Saasu::Config.configure do |config|
+  config.rate_limit_plan = :medium # :small, :growing, :medium, :large, :x_large
+end
+```
+
+Daily budgets: small 2,000 · growing 3,000 · medium 6,000 · large 8,000 ·
+x_large 20,000. (Saasu's help page lists Small as 4,000; this client treats
+that as a typo, since a smaller plan shouldn't out-budget Growing.) Leave
+`rate_limit_plan` unset to disable rate limiting entirely (the default —
+existing behaviour is unchanged).
+
+### Sharing the limits across processes and servers
+
+By default the counters live in process memory, which is only correct for a
+single process. To enforce the limits globally — multiple workers, multiple
+servers — point `rate_limit_store` at a centralised counter store. Any object
+responding to `increment(key, ttl_seconds) => Integer` (atomically increment
+the counter, creating it with the given expiry if absent, and return the new
+value) works.
+
+**Via your Rails cache** — if `Rails.cache` is backed by Redis or Memcached
+(both have atomic increments), this is one line and no new infrastructure:
+
+```ruby
+Saasu::Config.configure do |config|
+  config.rate_limit_plan  = :medium
+  config.rate_limit_store = Saasu::RateLimiter::CacheStore.new(Rails.cache)
+end
+```
+
+(Don't use this with `:memory_store` or `:file_store` — their increments
+aren't shared across processes.)
+
+**Via your database** — perfectly adequate for this workload: the store sees
+at most one increment per second, far below what any database notices. One
+table and one atomic upsert (PostgreSQL shown; MySQL users swap the upsert
+for `INSERT ... ON DUPLICATE KEY UPDATE`):
+
+```ruby
+# migration
+create_table :saasu_rate_limits, id: false do |t|
+  t.string   :key,        null: false, index: { unique: true }
+  t.integer  :count,      null: false, default: 0
+  t.datetime :expires_at, null: false
+end
+```
+
+```ruby
+class SaasuDbRateLimitStore
+  def increment(key, ttl)
+    connection = ActiveRecord::Base.connection
+    connection.delete("DELETE FROM saasu_rate_limits WHERE expires_at < clock_timestamp()")
+    connection.select_value(ActiveRecord::Base.sanitize_sql_array([<<~SQL, key: key, ttl: ttl])).to_i
+      INSERT INTO saasu_rate_limits (key, count, expires_at)
+      VALUES (:key, 1, clock_timestamp() + make_interval(secs => :ttl))
+      ON CONFLICT (key) DO UPDATE SET count = saasu_rate_limits.count + 1
+      RETURNING count
+    SQL
+  end
+end
+
+Saasu::Config.rate_limit_store = SaasuDbRateLimitStore.new
+```
+
+Whichever store you use, hosts must agree on the time (standard NTP sync is
+fine) — counter keys are derived from the wall clock.
 
 ## Where to next
 

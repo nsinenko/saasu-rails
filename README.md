@@ -126,6 +126,15 @@ end
 raises `Saasi::ValidationError` client-side, before any HTTP, when a model
 fails validation.
 
+## Rate limits
+
+Optional client-side rate limiting matched to Saasu's published per-plan API
+limits: set `config.rate_limit_plan` and the client paces requests to 1/sec
+and raises `Saasu::RateLimitError` before blowing your daily budget. The
+counter store is pluggable (in-process by default; Rails cache, Redis, or
+your database for multi-process apps) — see
+[Getting started](docs/getting-started.md#rate-limits).
+
 ## Documentation
 
 | Guide | What's in it |
